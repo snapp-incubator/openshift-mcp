@@ -34,6 +34,7 @@ storage endpoint uses the server's service account.
 | `disruption_audit` | Cluster-wide drain-safety inventory: every PDB with status, owners and overlaps; every RabbitMQ/Redis/quorum-system instance with replicas and covering PDBs |
 | `unused_pvc_audit` | Cluster-wide PVCs with no workload reference or referenced only by workloads scaled to zero, with their namespace and owning team |
 | `list_teams` | Team CRs: admins and namespaces with their environment |
+| `sync_unused_pvc_labels` | Adds or clears candidate PVC labels on the authenticated [`/storage/mcp` endpoint](#unused-pvc-labels) |
 
 Most tools take a required `namespace` — which lets the bot's authorization
 layer enforce the caller's scope on both arguments and results.

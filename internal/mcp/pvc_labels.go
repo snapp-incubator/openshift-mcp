@@ -36,16 +36,7 @@ type pvcLabelResult struct {
 // NewPVCLabelHandler exposes the label tool on its own authenticated MCP endpoint.
 func NewPVCLabelHandler(c *k8s.Client, token string, log *slog.Logger) http.Handler {
 	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "openshift-mcp-storage", Version: version.String()}, nil)
-	server.AddTool(&sdkmcp.Tool{
-		Name:        "sync_unused_pvc_labels",
-		Description: "Mark unused PVCs whose team was notified, and clear candidate labels from PVCs back in use.",
-		Annotations: &sdkmcp.ToolAnnotations{IdempotentHint: true},
-		InputSchema: objSchema(map[string]any{
-			"claims": map[string]any{"type": "array", "items": objSchema(map[string]any{
-				"uid": str("PVC UID from the audit"), "team": str("The team that was notified"),
-			}, "uid", "team")},
-		}, "claims"),
-	}, func(ctx context.Context, req *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
+	server.AddTool(pvcLabelTool(), func(ctx context.Context, req *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
 		var request struct {
 			Claims []informedTeam `json:"claims"`
 		}

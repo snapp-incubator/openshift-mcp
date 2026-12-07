@@ -1,5 +1,7 @@
 package mcp
 
+import sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
 // Schema helpers: JSON-Schema fragments for tool inputs.
 
 func objSchema(props map[string]any, required ...string) map[string]any {
@@ -243,5 +245,19 @@ func buildTools() []tool {
 			schema:      objSchema(map[string]any{}),
 			handler:     handleListTeams,
 		},
+	}
+}
+
+// pvcLabelTool is registered on the authenticated /storage/mcp endpoint.
+func pvcLabelTool() *sdkmcp.Tool {
+	return &sdkmcp.Tool{
+		Name:        "sync_unused_pvc_labels",
+		Description: "Mark unused PVCs whose team was notified, and clear candidate labels from PVCs back in use.",
+		Annotations: &sdkmcp.ToolAnnotations{IdempotentHint: true},
+		InputSchema: objSchema(map[string]any{
+			"claims": map[string]any{"type": "array", "items": objSchema(map[string]any{
+				"uid": str("PVC UID from the audit"), "team": str("The team that was notified"),
+			}, "uid", "team")},
+		}, "claims"),
 	}
 }
