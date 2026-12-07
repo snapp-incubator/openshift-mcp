@@ -1,4 +1,4 @@
-// Package k8s builds the read-only Kubernetes clients the MCP tools query with.
+// Package k8s builds the Kubernetes clients used by OpenShift MCP.
 package k8s
 
 import (
@@ -50,7 +50,8 @@ func ConfigFromEnv() *Config {
 }
 
 // Client bundles the typed and dynamic Kubernetes clients. The tools on /mcp
-// are read-only and the ServiceAccount's ClusterRole grants no write verbs.
+// are read-only. The optional storage endpoint uses the ServiceAccount's PVC
+// patch permission to update candidate labels.
 // Debug pods (/debug/mcp, off by default) are created as the caller through
 // impersonation, so the caller's own RBAC decides.
 type Client struct {

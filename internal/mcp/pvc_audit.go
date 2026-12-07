@@ -28,8 +28,11 @@ func keyOf(obj *unstructured.Unstructured) objectKey {
 
 type claim struct {
 	objectKey
-	inUse    bool
-	scaledBy []string
+	uid             types.UID
+	resourceVersion string
+	marked          bool
+	inUse           bool
+	scaledBy        []string
 }
 
 var (
@@ -70,10 +73,11 @@ func (c *claim) reference(ref usage) {
 }
 
 type unusedClaim struct {
-	Namespace string   `json:"namespace"`
-	Name      string   `json:"name"`
-	Team      string   `json:"team,omitempty"`
-	ScaledBy  []string `json:"scaledBy,omitempty"`
+	Namespace string    `json:"namespace"`
+	Name      string    `json:"name"`
+	UID       types.UID `json:"uid"`
+	Team      string    `json:"team,omitempty"`
+	ScaledBy  []string  `json:"scaledBy,omitempty"`
 }
 
 type pvcAudit struct {
@@ -81,28 +85,29 @@ type pvcAudit struct {
 }
 
 func handleUnusedPVCAudit(ctx context.Context, c *k8s.Client, _ args) (any, error) {
-	claims, err := findUnused(ctx, c.Dynamic)
+	claims, err := scanPVCs(ctx, c.Dynamic)
 	if err != nil {
 		return nil, err
 	}
-	result := pvcAudit{Items: make([]unusedClaim, 0, len(claims))}
-	if len(claims) == 0 {
+	unused := unusedClaims(claims)
+	result := pvcAudit{Items: make([]unusedClaim, 0, len(unused))}
+	if len(unused) == 0 {
 		return result, nil
 	}
 	labels, err := listNamespaceLabels(ctx, c)
 	if err != nil {
 		return nil, err
 	}
-	for _, pvc := range claims {
+	for _, pvc := range unused {
 		result.Items = append(result.Items, unusedClaim{
-			Namespace: pvc.namespace, Name: pvc.name,
+			Namespace: pvc.namespace, Name: pvc.name, UID: pvc.uid,
 			Team: labels[pvc.namespace][labelTeam], ScaledBy: pvc.scaledBy,
 		})
 	}
 	return result, nil
 }
 
-func findUnused(ctx context.Context, client dynamic.Interface) ([]claim, error) {
+func scanPVCs(ctx context.Context, client dynamic.Interface) (map[objectKey]*claim, error) {
 	claims := make(map[objectKey]*claim)
 	// Group generated claim names by <template>-<statefulset>.
 	templateClaims := make(map[objectKey][]*claim)
@@ -111,7 +116,10 @@ func findUnused(ctx context.Context, client dynamic.Interface) ([]claim, error) 
 			return
 		}
 		key := keyOf(obj)
-		pvc := &claim{objectKey: key}
+		pvc := &claim{
+			objectKey: key, uid: obj.GetUID(), resourceVersion: obj.GetResourceVersion(),
+			marked: obj.GetLabels()[pvcCandidateLabel] == "true",
+		}
 		claims[key] = pvc
 		if prefix, ok := statefulClaimPrefix(key.name); ok {
 			templateKey := objectKey{namespace: key.namespace, name: prefix}
@@ -187,7 +195,10 @@ func findUnused(ctx context.Context, client dynamic.Interface) ([]claim, error) 
 	if err != nil {
 		return nil, err
 	}
+	return claims, nil
+}
 
+func unusedClaims(claims map[objectKey]*claim) []claim {
 	var found []claim
 	for _, pvc := range claims {
 		if !pvc.inUse {
@@ -202,7 +213,7 @@ func findUnused(ctx context.Context, client dynamic.Interface) ([]claim, error) 
 		}
 		return strings.Compare(a.name, b.name)
 	})
-	return found, nil
+	return found
 }
 
 func statefulClaimPrefix(name string) (string, bool) {

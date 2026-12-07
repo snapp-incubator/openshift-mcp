@@ -1,7 +1,7 @@
 // Command openshift-mcp is a read-only OpenShift/Kubernetes observability MCP
 // server: pods, workloads, services, routes, events, logs, quotas, and nodes,
 // summarized for AI agents. Its /mcp tools never mutate cluster state; the
-// optional /debug/mcp endpoint starts debug pods as the caller.
+// optional debug and storage endpoints use separate credentials.
 package main
 
 import (
@@ -52,7 +52,15 @@ func main() {
 		log.Error("debug pods", "err", err)
 		os.Exit(1)
 	}
-	runHTTP(ctx, srv, dbg, client, log, *httpAddr)
+	var labels http.Handler
+	if token := os.Getenv("UNUSED_PVC_LABEL_TOKEN"); token != "" {
+		if len(token) < 32 {
+			log.Error("UNUSED_PVC_LABEL_TOKEN must be at least 32 characters")
+			os.Exit(1)
+		}
+		labels = mcp.NewPVCLabelHandler(client, token, log)
+	}
+	runHTTP(ctx, srv, dbg, labels, client, log, *httpAddr)
 }
 
 // debugServer builds the debug pod endpoint when DEBUG_POD_ENABLED=true.
@@ -69,7 +77,7 @@ func debugServer(client *k8s.Client, log *slog.Logger) (*mcp.DebugServer, error)
 	return mcp.NewDebugServer(debugpod.New(cfg, client.Rest, client.Clientset), token, log), nil
 }
 
-func runHTTP(ctx context.Context, srv *mcp.Server, dbg *mcp.DebugServer, client *k8s.Client, log *slog.Logger, addr string) {
+func runHTTP(ctx context.Context, srv *mcp.Server, dbg *mcp.DebugServer, labels http.Handler, client *k8s.Client, log *slog.Logger, addr string) {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -103,6 +111,9 @@ func runHTTP(ctx context.Context, srv *mcp.Server, dbg *mcp.DebugServer, client 
 	mux.Handle("/mcp", srv.HTTPHandler())
 	if dbg != nil {
 		mux.Handle("/debug/mcp", dbg.HTTPHandler())
+	}
+	if labels != nil {
+		mux.Handle("/storage/mcp", labels)
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)

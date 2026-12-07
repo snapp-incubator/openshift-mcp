@@ -7,9 +7,9 @@ live pod metrics — summarized for LLM consumption. Built on the official
 [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk)
 (streamable-HTTP, stateless).
 
-**Read-only on `/mcp`.** The ClusterRole grants only `get`/`list`; the server
-diagnoses issues and lets the agent recommend fixes. The optional debug pod
-endpoint (below, off by default) is the one exception, and it acts as the user.
+**Read-only on `/mcp`.** The default ClusterRole grants `get` and `list` for
+the tools there. The optional debug endpoint acts as the user. The optional
+storage endpoint uses the server's service account.
 
 ## Tools
 
@@ -65,6 +65,19 @@ service account does not already have access to the legacy controllers:
 
 The audit returns an error if a required inventory cannot be read. The bot
 uses `list_teams` to find the admins who should receive each report.
+
+### Unused PVC labels
+
+Set `UNUSED_PVC_LABEL_TOKEN` from a Secret to enable
+the `sync_unused_pvc_labels` tool on `/storage/mcp`. Use a token of at least 32 characters and
+configure its HTTPS URL and the same token in SnappCloud Bot. The endpoint
+rechecks current usage, claim UID, and namespace ownership before adding
+`snappcloud.io/pvc-deletion-candidate=true` to a claim whose team received a
+notice. It clears the label when a later scan finds the claim in use.
+
+Grant the service account cluster-wide `patch` on `persistentvolumeclaims`
+through `rbac.extraRules` in addition to the audit's list permissions.
+The label marks a claim for review. Recheck its usage before cleanup.
 
 ### Disruption audit
 
