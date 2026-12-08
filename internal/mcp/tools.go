@@ -1,5 +1,7 @@
 package mcp
 
+import sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+
 // Schema helpers: JSON-Schema fragments for tool inputs.
 
 func objSchema(props map[string]any, required ...string) map[string]any {
@@ -232,10 +234,26 @@ func buildTools() []tool {
 			handler: handleDisruptionAudit,
 		},
 		{
+			name:        "unused_pvc_audit",
+			description: "Cluster-wide list of PVCs with no workload reference or referenced only by workloads scaled to zero, with their namespace and owning team. For the scheduled storage report.",
+			schema:      objSchema(map[string]any{}),
+			handler:     handleUnusedPVCAudit,
+		},
+		{
 			name:        "list_teams",
 			description: "SnappCloud teams (team.snappcloud.io Team CRs): each team's admins and its namespaces with their environment (production/staging).",
 			schema:      objSchema(map[string]any{}),
 			handler:     handleListTeams,
 		},
+	}
+}
+
+// pvcLabelTool is registered on the authenticated /storage/mcp endpoint.
+func pvcLabelTool() *sdkmcp.Tool {
+	return &sdkmcp.Tool{
+		Name:        "sync_unused_pvc_labels",
+		Description: "Mark unused PVCs and clear candidate labels from PVCs back in use.",
+		Annotations: &sdkmcp.ToolAnnotations{IdempotentHint: true},
+		InputSchema: objSchema(map[string]any{}),
 	}
 }

@@ -7,11 +7,11 @@ live pod metrics — summarized for LLM consumption. Built on the official
 [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk)
 (streamable-HTTP, stateless).
 
-**Read-only on `/mcp`.** The ClusterRole grants only `get`/`list`; the server
-diagnoses issues and lets the agent recommend fixes. The optional debug pod
-endpoint (below, off by default) is the one exception, and it acts as the user.
+**Read-only on `/mcp`.** The default ClusterRole grants `get` and `list` for
+the tools there. The optional debug endpoint acts as the user. The optional
+storage endpoint uses the server's service account.
 
-## Tools (19)
+## Tools
 
 | Tool | Purpose |
 |------|---------|
@@ -32,13 +32,53 @@ endpoint (below, off by default) is the one exception, and it acts as the user.
 | `list_nodes` / `get_node` | Node readiness, pressure, taints, capacity |
 | `get_resource` / `list_resource` | Generic read for any CRD/OpenShift kind (within RBAC) |
 | `disruption_audit` | Cluster-wide drain-safety inventory: every PDB with status, owners and overlaps; every RabbitMQ/Redis/quorum-system instance with replicas and covering PDBs |
+| `unused_pvc_audit` | Cluster-wide PVCs with no workload reference or referenced only by workloads scaled to zero, with their namespace and owning team |
 | `list_teams` | Team CRs: admins and namespaces with their environment |
+| `sync_unused_pvc_labels` | Adds or clears candidate PVC labels on the authenticated [`/storage/mcp` endpoint](#unused-pvc-labels) |
 
 Most tools take a required `namespace` — which lets the bot's authorization
 layer enforce the caller's scope on both arguments and results.
 
-`disruption_audit` and `list_teams` are the exception: cluster-wide by design,
-with no namespace to enforce on. The bot marks them `clusterAdminOnly`.
+`disruption_audit`, `unused_pvc_audit`, and `list_teams` return cluster-wide
+results. Keep them restricted to cluster admins in chat. Upgrade the bot to
+a version that restricts `unused_pvc_audit` before serving the new tool.
+
+### Unused PVC audit
+
+The tool checks Pods, Deployments, StatefulSets (including generated claims),
+ReplicaSets, DaemonSets, Jobs, CronJobs, ReplicationControllers, and OpenShift
+DeploymentConfigs. Other custom workloads are visible through their existing
+Pods. A remaining Pod protects its claim during scale-down, and a retained
+rollout revision follows its parent workload's scale.
+
+The scan requires cluster-wide `list` on those resources, PVCs, and namespaces.
+For the SnappCloud Helm chart, add the following to `rbac.extraRules` if the
+service account does not already have access to the legacy controllers:
+
+```yaml
+- apiGroups: [""]
+  resources: ["replicationcontrollers"]
+  verbs: ["list"]
+- apiGroups: ["apps.openshift.io"]
+  resources: ["deploymentconfigs"]
+  verbs: ["list"]
+```
+
+The audit returns an error if a required inventory cannot be read. The bot
+uses `list_teams` to find the admins who should receive each report.
+
+### Unused PVC labels
+
+Set `UNUSED_PVC_LABEL_TOKEN` from a Secret to enable
+the `sync_unused_pvc_labels` tool on `/storage/mcp`. Use a token of at least 32 characters and
+configure its HTTPS URL and the same token in SnappCloud Bot. The tool scans the cluster and sets
+`snappcloud.io/pvc-deletion-candidate=true` on unused claims. It also clears the
+label from claims back in use. Each patch matches the scanned PVC UID and
+resource version.
+
+Grant the service account cluster-wide `patch` on `persistentvolumeclaims`
+through `rbac.extraRules` in addition to the audit's list permissions.
+The label marks a claim for review. Recheck its usage before cleanup.
 
 ### Disruption audit
 
