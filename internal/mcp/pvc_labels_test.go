@@ -16,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
-	"k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/snapp-incubator/openshift-mcp/internal/k8s"
@@ -43,22 +42,17 @@ func TestPVCLabelEndpointRechecksClaims(t *testing.T) {
 		listKinds[kind.resource] = kind.kind + "List"
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds,
-		newPVC("unused", false), newPVC("active", true), newPVC("unnotified", false), newPVC("new-uid", false),
-		newPVC("ownership-changed", false),
+		newPVC("unused", false), newPVC("active", true), newPVC("unowned", false), newPVC("already-marked", true),
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "app", Name: "app-pod"}, Spec: corev1.PodSpec{
 			Volumes: []corev1.Volume{{Name: "volume", VolumeSource: corev1.VolumeSource{
 				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "active"},
 			}}},
 		}},
 	)
-	namespaces := fake.NewSimpleClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name: "app", Labels: map[string]string{labelTeam: "team"},
-	}})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	token := strings.Repeat("x", 32)
-	handler := NewPVCLabelHandler(&k8s.Client{Dynamic: dyn, Clientset: namespaces}, token, logger)
-	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sync_unused_pvc_labels","arguments":{"claims":[{"uid":"unused","team":"team"},{"uid":"active","team":"team"},` +
-		`{"uid":"old-uid","team":"team"},{"uid":"ownership-changed","team":"other-team"}]}}}`
+	handler := NewPVCLabelHandler(&k8s.Client{Dynamic: dyn}, token, logger)
+	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sync_unused_pvc_labels","arguments":{}}}`
 	call := func(auth, payload string) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/storage/mcp", strings.NewReader(payload))
 		r.Header.Set("Authorization", auth)
@@ -93,7 +87,7 @@ func TestPVCLabelEndpointRechecksClaims(t *testing.T) {
 	if isError || json.Unmarshal([]byte(body), &result) != nil {
 		t.Fatalf("unexpected tool result: %s", body)
 	}
-	if want := (pvcLabelResult{Labeled: 1, Cleared: 1, Skipped: 3}); result != want {
+	if want := (pvcLabelResult{Labeled: 2, Cleared: 1}); result != want {
 		t.Fatalf("label result = %+v, want %+v", result, want)
 	}
 	patches := 0
@@ -105,10 +99,10 @@ func TestPVCLabelEndpointRechecksClaims(t *testing.T) {
 			}
 		}
 	}
-	if patches != 2 {
-		t.Fatalf("patches = %d, want 2", patches)
+	if patches != 3 {
+		t.Fatalf("patches = %d, want 3", patches)
 	}
-	for name, want := range map[string]string{"unused": "true", "active": "", "unnotified": "", "new-uid": "", "ownership-changed": ""} {
+	for name, want := range map[string]string{"unused": "true", "active": "", "unowned": "true", "already-marked": "true"} {
 		pvc, err := dyn.Resource(pvcResource).Namespace("app").Get(t.Context(), name, metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)

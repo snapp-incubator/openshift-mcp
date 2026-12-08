@@ -21,39 +21,17 @@ import (
 
 const pvcCandidateLabel = "snappcloud.io/pvc-deletion-candidate"
 
-type informedTeam struct {
-	UID  types.UID `json:"uid"`
-	Team string    `json:"team"`
-}
-
 type pvcLabelResult struct {
 	Labeled int `json:"labeled"`
 	Cleared int `json:"cleared"`
-	Skipped int `json:"skipped"`
 	Failed  int `json:"failed"`
 }
 
 // NewPVCLabelHandler exposes the label tool on its own authenticated MCP endpoint.
 func NewPVCLabelHandler(c *k8s.Client, token string, log *slog.Logger) http.Handler {
 	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "openshift-mcp-storage", Version: version.String()}, nil)
-	server.AddTool(pvcLabelTool(), func(ctx context.Context, req *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
-		var request struct {
-			Claims []informedTeam `json:"claims"`
-		}
-		if err := json.Unmarshal(req.Params.Arguments, &request); err != nil || request.Claims == nil {
-			return errResult("expected a claims array"), nil
-		}
-		requested := make(map[types.UID]string, len(request.Claims))
-		for _, notice := range request.Claims {
-			if notice.UID == "" || notice.Team == "" {
-				return errResult("each claim requires a UID and team"), nil
-			}
-			if team, exists := requested[notice.UID]; exists && team != notice.Team {
-				return errResult("conflicting teams for claim UID"), nil
-			}
-			requested[notice.UID] = notice.Team
-		}
-		result, err := labelPVCs(ctx, c, requested, log)
+	server.AddTool(pvcLabelTool(), func(ctx context.Context, _ *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
+		result, err := labelPVCs(ctx, c, log)
 		if err != nil {
 			log.Warn("could not refresh unused PVC labels", "err", err)
 			return errResult("could not refresh PVC inventory"), nil
@@ -78,36 +56,23 @@ func NewPVCLabelHandler(c *k8s.Client, token string, log *slog.Logger) http.Hand
 	})
 }
 
-func labelPVCs(ctx context.Context, c *k8s.Client, requested map[types.UID]string, log *slog.Logger) (pvcLabelResult, error) {
+func labelPVCs(ctx context.Context, c *k8s.Client, log *slog.Logger) (pvcLabelResult, error) {
 	claims, err := scanPVCs(ctx, c.Dynamic)
 	if err != nil {
 		return pvcLabelResult{}, err
 	}
-	result := pvcLabelResult{Skipped: len(requested)}
-	var labels map[string]map[string]string
-	if len(requested) > 0 && len(claims) > 0 {
-		labels, err = listNamespaceLabels(ctx, c)
-		if err != nil {
-			return pvcLabelResult{}, err
-		}
-	}
+	var result pvcLabelResult
 	for _, pvc := range claims {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		team, notified := requested[pvc.uid]
-		var value any
-		switch {
-		case !pvc.inUse && notified && labels[pvc.namespace][labelTeam] == team:
-			result.Skipped--
-			if pvc.marked {
-				continue
-			}
-			value = "true"
-		case pvc.inUse && pvc.marked:
-			value = nil
-		default:
+		shouldMark := !pvc.inUse
+		if pvc.marked == shouldMark {
 			continue
+		}
+		var value any
+		if shouldMark {
+			value = "true"
 		}
 		if err := patchPVCLabel(ctx, c.Dynamic, pvc, value); err != nil {
 			result.Failed++

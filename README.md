@@ -71,10 +71,10 @@ uses `list_teams` to find the admins who should receive each report.
 
 Set `UNUSED_PVC_LABEL_TOKEN` from a Secret to enable
 the `sync_unused_pvc_labels` tool on `/storage/mcp`. Use a token of at least 32 characters and
-configure its HTTPS URL and the same token in SnappCloud Bot. The endpoint
-rechecks current usage, claim UID, and namespace ownership before adding
-`snappcloud.io/pvc-deletion-candidate=true` to a claim whose team received a
-notice. It clears the label when a later scan finds the claim in use.
+configure its HTTPS URL and the same token in SnappCloud Bot. The tool scans the cluster and sets
+`snappcloud.io/pvc-deletion-candidate=true` on unused claims. It also clears the
+label from claims back in use. Each patch matches the scanned PVC UID and
+resource version.
 
 Grant the service account cluster-wide `patch` on `persistentvolumeclaims`
 through `rbac.extraRules` in addition to the audit's list permissions.
