@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -33,10 +34,14 @@ type claim struct {
 	marked          bool
 	inUse           bool
 	scaledBy        []string
+	storageClass    string
+	volumeName      string
+	capacityBytes   *int64
 }
 
 var (
 	pvcResource = schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumeclaims"}
+	pvResource  = schema.GroupVersionResource{Version: "v1", Resource: "persistentvolumes"}
 	podResource = schema.GroupVersionResource{Version: "v1", Resource: "pods"}
 )
 
@@ -73,11 +78,26 @@ func (c *claim) reference(ref usage) {
 }
 
 type unusedClaim struct {
-	Namespace string    `json:"namespace"`
-	Name      string    `json:"name"`
-	UID       types.UID `json:"uid"`
-	Team      string    `json:"team,omitempty"`
-	ScaledBy  []string  `json:"scaledBy,omitempty"`
+	Namespace     string    `json:"namespace"`
+	Name          string    `json:"name"`
+	UID           types.UID `json:"uid"`
+	Team          string    `json:"team,omitempty"`
+	ScaledBy      []string  `json:"scaledBy,omitempty"`
+	StorageClass  string    `json:"storageClass,omitempty"`
+	VolumeName    string    `json:"volumeName,omitempty"`
+	CSIDriver     string    `json:"csiDriver,omitempty"`
+	RBDPool       string    `json:"rbdPool,omitempty"`
+	RBDNamespace  string    `json:"rbdNamespace,omitempty"`
+	RBDImage      string    `json:"rbdImage,omitempty"`
+	CapacityBytes *int64    `json:"capacityBytes,omitempty"`
+}
+
+type pvMetadata struct {
+	capacityBytes *int64
+	csiDriver     string
+	rbdPool       string
+	rbdNamespace  string
+	rbdImage      string
 }
 
 type pvcAudit struct {
@@ -98,11 +118,31 @@ func handleUnusedPVCAudit(ctx context.Context, c *k8s.Client, _ args) (any, erro
 	if err != nil {
 		return nil, err
 	}
+	pvs, err := scanBoundPVs(ctx, c.Dynamic, unused)
+	if err != nil {
+		return nil, err
+	}
 	for _, pvc := range unused {
-		result.Items = append(result.Items, unusedClaim{
-			Namespace: pvc.namespace, Name: pvc.name, UID: pvc.uid,
-			Team: labels[pvc.namespace][labelTeam], ScaledBy: pvc.scaledBy,
-		})
+		item := unusedClaim{
+			Namespace:     pvc.namespace,
+			Name:          pvc.name,
+			UID:           pvc.uid,
+			Team:          labels[pvc.namespace][labelTeam],
+			ScaledBy:      pvc.scaledBy,
+			StorageClass:  pvc.storageClass,
+			VolumeName:    pvc.volumeName,
+			CapacityBytes: pvc.capacityBytes,
+		}
+		if pv, ok := pvs[pvc.volumeName]; ok {
+			item.CSIDriver = pv.csiDriver
+			item.RBDPool = pv.rbdPool
+			item.RBDNamespace = pv.rbdNamespace
+			item.RBDImage = pv.rbdImage
+			if item.CapacityBytes == nil {
+				item.CapacityBytes = pv.capacityBytes
+			}
+		}
+		result.Items = append(result.Items, item)
 	}
 	return result, nil
 }
@@ -116,9 +156,14 @@ func scanPVCs(ctx context.Context, client dynamic.Interface) (map[objectKey]*cla
 			return
 		}
 		key := keyOf(obj)
+		storageClass, _, _ := unstructured.NestedString(obj.Object, "spec", "storageClassName")
+		volumeName, _, _ := unstructured.NestedString(obj.Object, "spec", "volumeName")
 		pvc := &claim{
 			objectKey: key, uid: obj.GetUID(), resourceVersion: obj.GetResourceVersion(),
-			marked: obj.GetLabels()[pvcCandidateLabel] == "true",
+			marked:        obj.GetLabels()[pvcCandidateLabel] == "true",
+			storageClass:  storageClass,
+			volumeName:    volumeName,
+			capacityBytes: parseClaimCapacity(obj),
 		}
 		claims[key] = pvc
 		if prefix, ok := statefulClaimPrefix(key.name); ok {
@@ -239,6 +284,73 @@ func recordVolumes(claims map[objectKey]*claim, obj *unstructured.Unstructured, 
 			pvc.reference(ref)
 		}
 	}
+}
+
+func parseClaimCapacity(obj *unstructured.Unstructured) *int64 {
+	for _, path := range [][]string{
+		{"status", "capacity", "storage"},
+		{"spec", "resources", "requests", "storage"},
+	} {
+		if raw, ok, _ := unstructured.NestedString(obj.Object, path...); ok && raw != "" {
+			if q, err := resource.ParseQuantity(raw); err == nil {
+				v := q.Value()
+				return &v
+			}
+		}
+	}
+	return nil
+}
+
+func scanBoundPVs(ctx context.Context, client dynamic.Interface, unused []claim) (map[string]pvMetadata, error) {
+	needed := make(map[string]bool)
+	for _, pvc := range unused {
+		if pvc.volumeName != "" {
+			needed[pvc.volumeName] = true
+		}
+	}
+	if len(needed) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]pvMetadata, len(needed))
+	err := listObjects(ctx, client, pvResource, false, func(obj *unstructured.Unstructured) {
+		name := obj.GetName()
+		if !needed[name] {
+			return
+		}
+		var meta pvMetadata
+		if raw, ok, _ := unstructured.NestedString(obj.Object, "spec", "capacity", "storage"); ok && raw != "" {
+			if q, qerr := resource.ParseQuantity(raw); qerr == nil {
+				v := q.Value()
+				meta.capacityBytes = &v
+			}
+		}
+		driver, _, _ := unstructured.NestedString(obj.Object, "spec", "csi", "driver")
+		meta.csiDriver = driver
+		if driver == "rbd.csi.ceph.com" || strings.HasSuffix(driver, ".rbd.csi.ceph.com") {
+			meta.rbdPool, _, _ = unstructured.NestedString(obj.Object, "spec", "csi", "volumeAttributes", "pool")
+			meta.rbdNamespace, _, _ = unstructured.NestedString(obj.Object, "spec", "csi", "volumeAttributes", "radosNamespace")
+			meta.rbdImage, _, _ = unstructured.NestedString(obj.Object, "spec", "csi", "volumeAttributes", "imageName")
+			if meta.rbdImage == "" {
+				handle, _, _ := unstructured.NestedString(obj.Object, "spec", "csi", "volumeHandle")
+				prefix, _, _ := unstructured.NestedString(obj.Object, "spec", "csi", "volumeAttributes", "volumeNamePrefix")
+				if prefix == "" {
+					prefix = "csi-vol-"
+				}
+				if len(handle) >= 36 {
+					meta.rbdImage = prefix + handle[len(handle)-36:]
+				}
+			}
+		}
+		out[name] = meta
+	})
+	if err != nil {
+		// Keep capacity-only audits working even when PV list RBAC is not yet granted.
+		if apierrors.IsForbidden(err) || apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return out, nil
 }
 
 func listObjects(ctx context.Context, client dynamic.Interface, resource schema.GroupVersionResource, optional bool, visit func(*unstructured.Unstructured)) error {
