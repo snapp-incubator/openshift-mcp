@@ -235,7 +235,7 @@ func buildTools() []tool {
 		},
 		{
 			name:        "unused_pvc_audit",
-			description: "Cluster-wide list of PVCs with no workload reference or referenced only by workloads scaled to zero, with their namespace and owning team. For the scheduled storage report.",
+			description: "Cluster-wide list of PVCs with no workload reference or referenced only by workloads scaled to zero, with their namespace, owning team, capacity, and Ceph RBD volume metadata. For the scheduled storage report.",
 			schema:      objSchema(map[string]any{}),
 			handler:     handleUnusedPVCAudit,
 		},

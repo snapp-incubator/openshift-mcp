@@ -32,7 +32,7 @@ storage endpoint uses the server's service account.
 | `list_nodes` / `get_node` | Node readiness, pressure, taints, capacity |
 | `get_resource` / `list_resource` | Generic read for any CRD/OpenShift kind (within RBAC) |
 | `disruption_audit` | Cluster-wide drain-safety inventory: every PDB with status, owners and overlaps; every RabbitMQ/Redis/quorum-system instance with replicas and covering PDBs |
-| `unused_pvc_audit` | Cluster-wide PVCs with no workload reference or referenced only by workloads scaled to zero, with their namespace and owning team |
+| `unused_pvc_audit` | Cluster-wide PVCs with no workload reference or referenced only by workloads scaled to zero, with their namespace, owning team, capacity, and Ceph RBD volume metadata |
 | `list_teams` | Team CRs: admins and namespaces with their environment |
 | `sync_unused_pvc_labels` | Adds or clears candidate PVC labels on the authenticated [`/storage/mcp` endpoint](#unused-pvc-labels) |
 
@@ -51,13 +51,13 @@ DeploymentConfigs. Other custom workloads are visible through their existing
 Pods. A remaining Pod protects its claim during scale-down, and a retained
 rollout revision follows its parent workload's scale.
 
-The scan requires cluster-wide `list` on those resources, PVCs, and namespaces.
+The scan requires cluster-wide `list` on those resources, PVCs, and namespaces (plus `persistentvolumes` to include Ceph RBD pool/image metadata alongside PVC capacity).
 For the SnappCloud Helm chart, add the following to `rbac.extraRules` if the
 service account does not already have access to the legacy controllers:
 
 ```yaml
 - apiGroups: [""]
-  resources: ["replicationcontrollers"]
+  resources: ["persistentvolumes", "replicationcontrollers"]
   verbs: ["list"]
 - apiGroups: ["apps.openshift.io"]
   resources: ["deploymentconfigs"]
